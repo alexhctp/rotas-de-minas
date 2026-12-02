@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #fafaf9;
+}
+
+/* Container rolável dedicado para mobile/desktop dentro do post e em tela cheia */
+.app-scroller {
+  --scrollbar-thumb: #78716c;
+  --scrollbar-track: #e7e5e4;
+
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+/* Fallback WebKit/Blink para navegadores sem suporte a scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  .app-scroller {
+    scrollbar-width: auto;
+  }
+
+  .app-scroller::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .app-scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+    border-radius: 9999px;
+  }
+
+  .app-scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
