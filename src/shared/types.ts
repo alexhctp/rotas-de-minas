@@ -10,6 +10,9 @@
 /** Abas principais exibidas dentro do post interativo no Reddit. */
 export type AppTab = 'roteiros' | 'calendario';
 
+/** Limite máximo de fotos permitidas por roteiro ou evento. */
+export const MAX_FOTOS_POR_ITEM = 3;
+
 /** Representação básica do usuário autenticado do Reddit (fornecida pelo Devvit). */
 export interface UsuarioReddit {
   /** ID único do usuário no Reddit (ex: "t2_abc123"). */
@@ -47,6 +50,8 @@ export interface RoteiroItem {
   descricaoCurta: string;
   /** Dica prática de quem já foi (ex: "melhor ir cedo", "precisa de 4x4"). */
   dicaDeOuro: string;
+  /** URLs de até 3 fotos hospedadas no CDN do Reddit associadas ao roteiro. */
+  fotos?: string[];
   /** Username do autor no Reddit. */
   autor: string;
   /** Contagem total de votos "Recomendo". */
@@ -90,6 +95,8 @@ export interface EventoItem {
   descricaoCurta: string;
   /** Link externo opcional para ingressos, programação ou página oficial. */
   linkExterno?: string;
+  /** URLs de até 3 fotos hospedadas no CDN do Reddit associadas ao evento. */
+  fotos?: string[];
   /** Username do autor no Reddit que cadastrou o evento. */
   autor: string;
   /** Contagem total de confirmações "Eu vou". */
@@ -165,6 +172,8 @@ export interface CriarRoteiroRequest {
   categoria: CategoriaRoteiro;
   descricaoCurta: string;
   dicaDeOuro: string;
+  /** URLs das fotos já enviadas via POST /api/upload-foto (máximo 3). */
+  fotos?: string[];
 }
 
 /** Payload de resposta após criação de um novo roteiro. */
@@ -219,6 +228,8 @@ export interface CriarEventoRequest {
   categoria: CategoriaEvento;
   descricaoCurta: string;
   linkExterno?: string;
+  /** URLs das fotos já enviadas via POST /api/upload-foto (máximo 3). */
+  fotos?: string[];
 }
 
 /** Payload de resposta após criação de um novo evento. */
@@ -238,4 +249,19 @@ export interface ConfirmarEventoResponse {
   /** Indica se o usuário atual confirmou presença (`true`) ou cancelou (`false`). */
   confirmado: boolean;
   usuariosConfirmados: string[];
+}
+
+// ============================================================================
+// API: Upload de Fotos (POST /api/upload-foto)
+// ============================================================================
+
+/** Corpo da requisição para enviar uma foto em Data URL (JPEG, PNG ou WebP). */
+export interface UploadFotoRequest {
+  dataUrl: string;
+}
+
+/** Payload de resposta com a URL hospedada no CDN do Reddit (`i.redd.it`). */
+export interface UploadFotoResponse {
+  mediaId: string;
+  mediaUrl: string;
 }

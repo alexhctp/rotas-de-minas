@@ -1,14 +1,31 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   CATEGORIAS_EVENTO,
   CATEGORIAS_ROTEIRO,
+  MAX_FOTOS_POR_ITEM,
   type AppTab,
   type CategoriaEvento,
   type CategoriaRoteiro,
   type CriarEventoRequest,
   type CriarRoteiroRequest,
 } from '../../shared/types';
-import { ApiClientError } from '../api';
+import { ApiClientError, uploadFoto } from '../api';
+import { processarImagemParaUpload } from '../utils/image';
+
+interface FotoUploadItem {
+  id: string;
+  previewUrl: string;
+  mediaUrl?: string;
+  status: 'uploading' | 'done' | 'error';
+  error?: string;
+}
 
 interface SugerirModalProps {
   isOpen: boolean;
@@ -35,12 +52,17 @@ export function SugerirModal({
 }: SugerirModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const idPrefix = useId();
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [erroGeral, setErroGeral] = useState<string | null>(null);
   const [errosCampos, setErrosCampos] = useState<Record<string, string>>({});
+  const [fotos, setFotos] = useState<FotoUploadItem[]>([]);
+
+  const temFotoEnviando = fotos.some((foto) => foto.status === 'uploading');
+  const ocupacaoBloqueada = isSubmitting || temFotoEnviando;
 
   // Estado do formulário de Roteiro
   const [titulo, setTitulo] = useState('');
@@ -96,7 +118,7 @@ export function SugerirModal({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e) && !isSubmitting) {
+      if (pressedOutside && isOutside(e) && !ocupacaoBloqueada) {
         dialog.close();
       }
       pressedOutside = false;
@@ -108,7 +130,7 @@ export function SugerirModal({
       dialog.removeEventListener('pointerdown', handlePointerDown);
       dialog.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [isSubmitting]);
+  }, [ocupacaoBloqueada]);
 
   function limparErroCampo(campo: string) {
     if (!errosCampos[campo]) return;
@@ -117,6 +139,90 @@ export function SugerirModal({
       delete next[campo];
       return next;
     });
+  }
+
+  function limparFotos() {
+    setFotos((prev) => {
+      for (const foto of prev) {
+        URL.revokeObjectURL(foto.previewUrl);
+      }
+      return [];
+    });
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }
+
+  function removerFoto(id: string) {
+    setFotos((prev) => {
+      const alvo = prev.find((f) => f.id === id);
+      if (alvo) {
+        URL.revokeObjectURL(alvo.previewUrl);
+      }
+      return prev.filter((f) => f.id !== id);
+    });
+    limparErroCampo('fotos');
+  }
+
+  async function handleSelecionarFotos(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (files.length === 0) return;
+
+    limparErroCampo('fotos');
+
+    const vagasRestantes = MAX_FOTOS_POR_ITEM - fotos.length;
+    if (vagasRestantes <= 0) {
+      setErrosCampos((prev) => ({
+        ...prev,
+        fotos: `Você já atingiu o limite de ${MAX_FOTOS_POR_ITEM} fotos.`,
+      }));
+      return;
+    }
+
+    if (files.length > vagasRestantes) {
+      setErrosCampos((prev) => ({
+        ...prev,
+        fotos: `Apenas as primeiras ${vagasRestantes} foto(s) foram adicionadas (máximo de ${MAX_FOTOS_POR_ITEM}).`,
+      }));
+    }
+
+    const selecionados = files.slice(0, vagasRestantes);
+    const novosItens: FotoUploadItem[] = selecionados.map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+      previewUrl: URL.createObjectURL(file),
+      status: 'uploading',
+    }));
+
+    setFotos((prev) => [...prev, ...novosItens]);
+
+    await Promise.all(
+      selecionados.map(async (file, idx) => {
+        const itemId = novosItens[idx].id;
+        try {
+          const dataUrl = await processarImagemParaUpload(file);
+          const { mediaUrl } = await uploadFoto({ dataUrl });
+
+          setFotos((prev) =>
+            prev.map((foto) =>
+              foto.id === itemId
+                ? { ...foto, mediaUrl, status: 'done', error: undefined }
+                : foto
+            )
+          );
+        } catch (err) {
+          const mensagem =
+            err instanceof ApiClientError || err instanceof Error
+              ? err.message
+              : 'Falha ao enviar foto.';
+          setFotos((prev) =>
+            prev.map((foto) =>
+              foto.id === itemId ? { ...foto, status: 'error', error: mensagem } : foto
+            )
+          );
+        }
+      })
+    );
   }
 
   function resetarFormularios() {
@@ -132,6 +238,7 @@ export function SugerirModal({
     setCategoriaEvento('Festival');
     setDescricaoEvento('');
     setLinkExterno('');
+    limparFotos();
     setErroGeral(null);
     setErrosCampos({});
   }
@@ -145,9 +252,21 @@ export function SugerirModal({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting) return;
+    if (ocupacaoBloqueada) return;
 
     setErroGeral(null);
+
+    if (fotos.some((foto) => foto.status === 'error')) {
+      setErrosCampos((prev) => ({
+        ...prev,
+        fotos: 'Remova as fotos que falharam no envio antes de publicar.',
+      }));
+      return;
+    }
+
+    const fotosEnviadas = fotos
+      .filter((foto) => foto.status === 'done' && Boolean(foto.mediaUrl))
+      .map((foto) => foto.mediaUrl as string);
 
     if (tipo === 'roteiros') {
       const novosErros: Record<string, string> = {};
@@ -172,6 +291,7 @@ export function SugerirModal({
           categoria: categoriaRoteiro,
           descricaoCurta: descricaoRoteiro.trim(),
           dicaDeOuro: dicaDeOuro.trim(),
+          ...(fotosEnviadas.length > 0 ? { fotos: fotosEnviadas } : {}),
         });
         resetarFormularios();
         onClose();
@@ -229,6 +349,7 @@ export function SugerirModal({
         categoria: categoriaEvento,
         descricaoCurta: descricaoEvento.trim(),
         ...(linkExterno.trim() ? { linkExterno: linkExterno.trim() } : {}),
+        ...(fotosEnviadas.length > 0 ? { fotos: fotosEnviadas } : {}),
       });
       resetarFormularios();
       onClose();
@@ -254,9 +375,9 @@ export function SugerirModal({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      {...({ closedby: isSubmitting ? 'none' : 'any' } as Record<string, string>)}
+      {...({ closedby: ocupacaoBloqueada ? 'none' : 'any' } as Record<string, string>)}
       onCancel={(e) => {
-        if (isSubmitting) {
+        if (ocupacaoBloqueada) {
           e.preventDefault();
         }
       }}
@@ -282,8 +403,8 @@ export function SugerirModal({
         </div>
         <button
           type="button"
-          onClick={() => !isSubmitting && onClose()}
-          disabled={isSubmitting}
+          onClick={() => !ocupacaoBloqueada && onClose()}
+          disabled={ocupacaoBloqueada}
           aria-label="Fechar formulário"
           className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-stone-500 hover:bg-stone-200/70 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 disabled:opacity-50"
         >
@@ -708,36 +829,150 @@ export function SugerirModal({
               </div>
             </>
           )}
+
+          {/* Seletor de fotos (até 3 fotos para Roteiro ou Evento) */}
+          <div className="space-y-2 border-t border-stone-100 pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={`${idPrefix}-fotos`}
+                className="block text-sm font-medium text-stone-800"
+              >
+                📷 Fotos{' '}
+                <span className="text-xs font-normal text-stone-500">
+                  (opcional, até {MAX_FOTOS_POR_ITEM})
+                </span>
+              </label>
+              <span className="text-xs font-medium text-stone-500 tabular-nums">
+                {fotos.length}/{MAX_FOTOS_POR_ITEM}
+              </span>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              id={`${idPrefix}-fotos`}
+              name="fotos"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              disabled={fotos.length >= MAX_FOTOS_POR_ITEM || isSubmitting}
+              onChange={(e) => void handleSelecionarFotos(e)}
+              aria-describedby={
+                errosCampos.fotos ? `${idPrefix}-fotos-err` : `${idPrefix}-fotos-help`
+              }
+              className="sr-only"
+            />
+
+            {fotos.length < MAX_FOTOS_POR_ITEM && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isSubmitting}
+                className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 bg-stone-50 px-3 py-2.5 text-sm font-medium text-stone-700 transition-colors hover:border-orange-400 hover:bg-orange-50/50 hover:text-orange-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 disabled:opacity-50"
+              >
+                <span aria-hidden="true">🖼️</span>
+                <span>
+                  {fotos.length === 0
+                    ? `Adicionar até ${MAX_FOTOS_POR_ITEM} fotos`
+                    : `Adicionar mais fotos (${MAX_FOTOS_POR_ITEM - fotos.length} restante${MAX_FOTOS_POR_ITEM - fotos.length > 1 ? 's' : ''})`}
+                </span>
+              </button>
+            )}
+
+            {fotos.length > 0 && (
+              <div className="grid grid-cols-3 gap-2">
+                {fotos.map((foto, idx) => (
+                  <div
+                    key={foto.id}
+                    className="relative aspect-[4/3] overflow-hidden rounded-lg border border-stone-200 bg-stone-100"
+                  >
+                    <img
+                      src={foto.previewUrl}
+                      alt={`Pré-visualização da foto ${idx + 1}`}
+                      className={`h-full w-full object-cover ${
+                        foto.status === 'uploading' ? 'opacity-60' : ''
+                      }`}
+                    />
+
+                    {foto.status === 'uploading' && (
+                      <div
+                        className="absolute inset-0 flex items-center justify-center bg-black/35"
+                        aria-label="Enviando foto"
+                      >
+                        <span className="inline-block size-5 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                      </div>
+                    )}
+
+                    {foto.status === 'error' && (
+                      <div className="absolute inset-x-0 bottom-0 bg-red-700/90 px-1.5 py-1 text-[10px] font-semibold leading-tight text-white">
+                        {foto.error ?? 'Erro no envio'}
+                      </div>
+                    )}
+
+                    {foto.status === 'done' && (
+                      <span
+                        className="absolute bottom-1 left-1 rounded-full bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                        aria-label="Foto enviada"
+                      >
+                        ✓
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => removerFoto(foto.id)}
+                      disabled={isSubmitting}
+                      aria-label={`Remover foto ${idx + 1}`}
+                      className="absolute right-1 top-1 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-stone-900/80 text-xs font-bold text-white hover:bg-red-600 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white disabled:opacity-50"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {errosCampos.fotos ? (
+              <p id={`${idPrefix}-fotos-err`} className="text-xs font-medium text-red-700">
+                {errosCampos.fotos}
+              </p>
+            ) : (
+              <p id={`${idPrefix}-fotos-help`} className="text-xs text-stone-500">
+                JPG, PNG ou WebP — otimizadas automaticamente para carregamento rápido no celular.
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Rodapé com ações */}
         <div className="flex shrink-0 items-center justify-end gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
           <button
             type="button"
-            onClick={() => !isSubmitting && onClose()}
-            disabled={isSubmitting}
+            onClick={() => !ocupacaoBloqueada && onClose()}
+            disabled={ocupacaoBloqueada}
             className="min-h-11 cursor-pointer rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 disabled:opacity-50"
           >
             Cancelar
           </button>
           <button
             type="submit"
-            disabled={isSubmitting}
-            aria-busy={isSubmitting}
+            disabled={ocupacaoBloqueada}
+            aria-busy={ocupacaoBloqueada}
             className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 disabled:cursor-wait disabled:opacity-70"
           >
-            {isSubmitting && (
+            {ocupacaoBloqueada && (
               <span
                 className="inline-block size-4 animate-spin rounded-full border-2 border-white border-t-transparent"
                 aria-hidden="true"
               />
             )}
             <span>
-              {isSubmitting
-                ? 'Publicando...'
-                : tipo === 'roteiros'
-                  ? 'Publicar Roteiro'
-                  : 'Publicar Evento'}
+              {temFotoEnviando
+                ? 'Enviando fotos...'
+                : isSubmitting
+                  ? 'Publicando...'
+                  : tipo === 'roteiros'
+                    ? 'Publicar Roteiro'
+                    : 'Publicar Evento'}
             </span>
           </button>
         </div>

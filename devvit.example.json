@@ -19,7 +19,8 @@
   },
   "permissions": {
     "redis": true,
-    "reddit": true
+    "reddit": true,
+    "media": true
   },
   "triggers": {
     "onAppInstall": "/internal/on-app-install"

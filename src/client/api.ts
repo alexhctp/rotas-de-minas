@@ -7,6 +7,8 @@ import type {
   CriarRoteiroRequest,
   CriarRoteiroResponse,
   InitResponse,
+  UploadFotoRequest,
+  UploadFotoResponse,
   VotarRoteiroResponse,
 } from '../shared/types';
 
@@ -99,4 +101,11 @@ export function confirmarEvento(eventoId: string): Promise<ConfirmarEventoRespon
     `/api/eventos/${encodeURIComponent(eventoId)}/rsvp`,
     { method: 'POST' }
   );
+}
+
+export function uploadFoto(dados: UploadFotoRequest): Promise<UploadFotoResponse> {
+  return requestJson<UploadFotoResponse>('/api/upload-foto', {
+    method: 'POST',
+    body: JSON.stringify(dados),
+  });
 }

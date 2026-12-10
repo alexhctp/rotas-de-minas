@@ -1,10 +1,15 @@
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { CategoriaRoteiro, RoteiroItem } from '../../shared/types';
+import { FotoGaleria } from './FotoGaleria';
 
 interface RoteiroCardProps {
   roteiro: RoteiroItem;
   usuarioAtualId?: string;
   isVoting: boolean;
   onVote: (roteiroId: string) => void;
+  /** Layout condensado para o modo inline sem rolagem interna. */
+  compact?: boolean;
+  onRequestExpand?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
 
 const CATEGORIA_ESTILO: Record<CategoriaRoteiro, { badge: string; icone: string }> = {
@@ -39,6 +44,8 @@ export function RoteiroCard({
   usuarioAtualId,
   isVoting,
   onVote,
+  compact = false,
+  onRequestExpand,
 }: RoteiroCardProps) {
   const jaVotou = Boolean(
     usuarioAtualId && roteiro.usuariosQueVotaram.includes(usuarioAtualId)
@@ -46,7 +53,11 @@ export function RoteiroCard({
   const estilo = CATEGORIA_ESTILO[roteiro.categoria] ?? CATEGORIA_ESTILO.Outro;
 
   return (
-    <article className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-stone-200 bg-white p-3.5 shadow-sm transition-colors hover:border-stone-300 sm:gap-3 sm:p-4">
+    <article
+      className={`flex min-w-0 flex-col rounded-xl border border-stone-200 bg-white shadow-sm transition-colors hover:border-stone-300 ${
+        compact ? 'gap-2 p-3' : 'gap-2.5 p-3.5 sm:gap-3 sm:p-4'
+      }`}
+    >
       {/* Linha superior: badges de cidade e categoria */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
         <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-stone-100 px-2.5 py-0.5 text-stone-700">
@@ -65,17 +76,37 @@ export function RoteiroCard({
 
       {/* Título e descrição */}
       <div className="min-w-0 space-y-1">
-        <h2 className="break-words text-sm font-semibold leading-snug text-stone-900 sm:text-base">
+        <h2
+          className={`break-words text-sm font-semibold leading-snug text-stone-900 sm:text-base ${
+            compact ? 'line-clamp-1' : ''
+          }`}
+        >
           {roteiro.titulo}
         </h2>
-        <p className="break-words text-xs leading-relaxed text-stone-600 sm:text-sm">
+        <p
+          className={`break-words text-xs leading-relaxed text-stone-600 sm:text-sm ${
+            compact ? 'line-clamp-2' : ''
+          }`}
+        >
           {roteiro.descricaoCurta}
         </p>
       </div>
 
+      {/* Fotos anexadas (até 3) */}
+      <FotoGaleria
+        fotos={roteiro.fotos}
+        titulo={roteiro.titulo}
+        compact={compact}
+        onRequestExpand={onRequestExpand}
+      />
+
       {/* Destaque visual: Dica de Ouro */}
       <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 sm:px-3 sm:py-2.5">
-        <p className="flex items-start gap-2 break-words text-xs leading-relaxed text-amber-950 sm:text-sm">
+        <p
+          className={`flex items-start gap-2 break-words text-xs leading-relaxed text-amber-950 sm:text-sm ${
+            compact ? 'line-clamp-2' : ''
+          }`}
+        >
           <span className="mt-0.5 shrink-0 text-sm" aria-hidden="true">
             💡
           </span>

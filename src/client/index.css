@@ -7,11 +7,10 @@ body,
   width: 100%;
   margin: 0;
   padding: 0;
-  overflow: hidden;
   background-color: #fafaf9;
 }
 
-/* Container rolável dedicado para mobile/desktop dentro do post e em tela cheia */
+/* Container rolável usado exclusivamente no Expanded Mode (tela cheia) e no modal de envio */
 .app-scroller {
   --scrollbar-thumb: #78716c;
   --scrollbar-track: #e7e5e4;

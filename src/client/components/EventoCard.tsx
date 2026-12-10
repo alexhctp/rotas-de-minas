@@ -1,10 +1,15 @@
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { CategoriaEvento, EventoItem } from '../../shared/types';
+import { FotoGaleria } from './FotoGaleria';
 
 interface EventoCardProps {
   evento: EventoItem;
   usuarioAtualId?: string;
   isUpdatingRsvp: boolean;
   onToggleRsvp: (eventoId: string) => void;
+  /** Layout condensado para o modo inline sem rolagem interna. */
+  compact?: boolean;
+  onRequestExpand?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
 
 const CATEGORIA_EVENTO_ESTILO: Record<CategoriaEvento, { badge: string; icone: string }> = {
@@ -89,6 +94,8 @@ export function EventoCard({
   usuarioAtualId,
   isUpdatingRsvp,
   onToggleRsvp,
+  compact = false,
+  onRequestExpand,
 }: EventoCardProps) {
   const confirmado = Boolean(
     usuarioAtualId && evento.usuariosConfirmados.includes(usuarioAtualId)
@@ -98,7 +105,11 @@ export function EventoCard({
   const periodoTexto = formatarPeriodo(evento.dataInicio, evento.dataFim);
 
   return (
-    <article className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-stone-200 bg-white p-3.5 shadow-sm transition-colors hover:border-stone-300 sm:gap-3 sm:p-4">
+    <article
+      className={`flex min-w-0 flex-col rounded-xl border border-stone-200 bg-white shadow-sm transition-colors hover:border-stone-300 ${
+        compact ? 'gap-2 p-3' : 'gap-2.5 p-3.5 sm:gap-3 sm:p-4'
+      }`}
+    >
       <div className="flex items-start gap-2.5 sm:gap-3">
         {/* Bloco de data em destaque */}
         <time
@@ -130,7 +141,11 @@ export function EventoCard({
             </span>
           </div>
 
-          <h2 className="break-words text-sm font-semibold leading-snug text-stone-900 sm:text-base">
+          <h2
+            className={`break-words text-sm font-semibold leading-snug text-stone-900 sm:text-base ${
+              compact ? 'line-clamp-1' : ''
+            }`}
+          >
             {evento.nome}
           </h2>
 
@@ -141,9 +156,21 @@ export function EventoCard({
         </div>
       </div>
 
+      {/* Fotos anexadas (até 3) */}
+      <FotoGaleria
+        fotos={evento.fotos}
+        titulo={evento.nome}
+        compact={compact}
+        onRequestExpand={onRequestExpand}
+      />
+
       {/* Descrição e link externo opcional */}
-      <div className="min-w-0 space-y-2">
-        <p className="break-words text-xs leading-relaxed text-stone-600 sm:text-sm">
+      <div className="min-w-0 space-y-1.5">
+        <p
+          className={`break-words text-xs leading-relaxed text-stone-600 sm:text-sm ${
+            compact ? 'line-clamp-2' : ''
+          }`}
+        >
           {evento.descricaoCurta}
         </p>
 

@@ -4,12 +4,14 @@ import {
   context,
   createServer,
   getServerPort,
+  media,
   reddit,
   redis,
 } from '@devvit/web/server';
 import {
   CATEGORIAS_EVENTO,
   CATEGORIAS_ROTEIRO,
+  MAX_FOTOS_POR_ITEM,
   type ApiErrorResponse,
   type ApiResponse,
   type CategoriaEvento,
@@ -22,6 +24,7 @@ import {
   type EventoItem,
   type InitResponse,
   type RoteiroItem,
+  type UploadFotoResponse,
   type VotarRoteiroResponse,
 } from '../shared/types';
 
@@ -41,7 +44,10 @@ const LIMITES = {
   DESCRICAO_MAX: 500,
   DICA_MAX: 280,
   LINK_MAX: 500,
+  FOTO_DATA_URL_MAX_BYTES: 3 * 1024 * 1024,
 } as const;
+
+const DATA_URL_IMAGEM_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
 
 // ============================================================================
 // Utilitários de Resposta HTTP
@@ -260,6 +266,54 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
+function isValidHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function validarFotos(
+  rawFotos: unknown
+): { ok: true; fotos?: string[] } | { ok: false; message: string } {
+  if (rawFotos === undefined || rawFotos === null) {
+    return { ok: true };
+  }
+
+  if (!Array.isArray(rawFotos)) {
+    return { ok: false, message: 'Formato inválido para a lista de fotos.' };
+  }
+
+  if (rawFotos.length > MAX_FOTOS_POR_ITEM) {
+    return {
+      ok: false,
+      message: `Você pode anexar no máximo ${MAX_FOTOS_POR_ITEM} fotos por postagem.`,
+    };
+  }
+
+  const fotosValidadas: string[] = [];
+  for (const item of rawFotos) {
+    if (typeof item !== 'string') {
+      return { ok: false, message: 'Cada foto deve ser uma URL válida.' };
+    }
+    const url = item.trim();
+    if (!url || url.length > LIMITES.LINK_MAX || !isValidHttpsUrl(url)) {
+      return {
+        ok: false,
+        message: 'Uma ou mais fotos possuem URL inválida. Faça o upload novamente.',
+      };
+    }
+    fotosValidadas.push(url);
+  }
+
+  return {
+    ok: true,
+    ...(fotosValidadas.length > 0 ? { fotos: fotosValidadas } : {}),
+  };
+}
+
 function validarCriarRoteiro(body: unknown): ValidationResult<CriarRoteiroRequest> {
   if (!body || typeof body !== 'object') {
     return { ok: false, details: { body: 'Corpo da requisição inválido.' } };
@@ -302,6 +356,11 @@ function validarCriarRoteiro(body: unknown): ValidationResult<CriarRoteiroReques
     details.dicaDeOuro = `A dica de ouro deve ter no máximo ${LIMITES.DICA_MAX} caracteres.`;
   }
 
+  const validacaoFotos = validarFotos(input.fotos);
+  if (!validacaoFotos.ok) {
+    details.fotos = validacaoFotos.message;
+  }
+
   if (Object.keys(details).length > 0) {
     return { ok: false, details };
   }
@@ -314,6 +373,7 @@ function validarCriarRoteiro(body: unknown): ValidationResult<CriarRoteiroReques
       categoria: input.categoria as CategoriaRoteiro,
       descricaoCurta,
       dicaDeOuro,
+      ...(validacaoFotos.ok && validacaoFotos.fotos ? { fotos: validacaoFotos.fotos } : {}),
     },
   };
 }
@@ -387,6 +447,11 @@ function validarCriarEvento(body: unknown): ValidationResult<CriarEventoRequest>
     }
   }
 
+  const validacaoFotos = validarFotos(input.fotos);
+  if (!validacaoFotos.ok) {
+    details.fotos = validacaoFotos.message;
+  }
+
   if (Object.keys(details).length > 0) {
     return { ok: false, details };
   }
@@ -401,6 +466,7 @@ function validarCriarEvento(body: unknown): ValidationResult<CriarEventoRequest>
       categoria: input.categoria as CategoriaEvento,
       descricaoCurta,
       ...(linkExterno ? { linkExterno } : {}),
+      ...(validacaoFotos.ok && validacaoFotos.fotos ? { fotos: validacaoFotos.fotos } : {}),
     },
   };
 }
@@ -428,9 +494,9 @@ async function criarPostInterativo() {
 
 const app = express();
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(express.text());
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+app.use(express.text({ limit: '4mb' }));
 
 const router = express.Router();
 
@@ -494,6 +560,77 @@ router.get('/api/init', async (_req: Request, res: Response<ApiResponse<InitResp
     sendError(res, 500, 'Não foi possível carregar os dados iniciais.', 'INIT_ERROR');
   }
 });
+
+/**
+ * POST /api/upload-foto
+ * Recebe uma imagem em Data URL (JPEG, PNG ou WebP), envia para o CDN do Reddit
+ * via `@devvit/web/server` (`media.upload`) e retorna `mediaId` e `mediaUrl`.
+ */
+router.post(
+  '/api/upload-foto',
+  async (req: Request, res: Response<ApiResponse<UploadFotoResponse>>) => {
+    try {
+      const usuario = await obterUsuarioLogado();
+      if (!usuario) {
+        sendError(
+          res,
+          401,
+          'Você precisa estar logado no Reddit para enviar fotos.',
+          'UNAUTHORIZED'
+        );
+        return;
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      const dataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl.trim() : '';
+
+      const match = DATA_URL_IMAGEM_REGEX.exec(dataUrl);
+      if (!match) {
+        sendError(
+          res,
+          400,
+          'Formato de imagem inválido. Envie apenas JPG, PNG ou WebP.',
+          'INVALID_IMAGE_FORMAT'
+        );
+        return;
+      }
+
+      const base64Data = match[2];
+      const estimatedBytes = Math.ceil((base64Data.length * 3) / 4);
+      if (estimatedBytes > LIMITES.FOTO_DATA_URL_MAX_BYTES) {
+        sendError(
+          res,
+          400,
+          'A imagem excede o limite de 3 MB após compressão. Tente outra foto.',
+          'IMAGE_TOO_LARGE'
+        );
+        return;
+      }
+
+      const uploaded = await media.upload({
+        url: dataUrl,
+        type: 'image',
+      });
+
+      sendSuccess(
+        res,
+        {
+          mediaId: uploaded.mediaId,
+          mediaUrl: uploaded.mediaUrl,
+        },
+        201
+      );
+    } catch (error) {
+      console.error('[POST /api/upload-foto] Erro ao fazer upload da imagem:', error);
+      sendError(
+        res,
+        500,
+        'Não foi possível enviar a foto para o Reddit. Tente novamente.',
+        'UPLOAD_FOTO_ERROR'
+      );
+    }
+  }
+);
 
 /**
  * 2. POST /api/roteiros

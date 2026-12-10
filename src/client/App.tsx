@@ -35,6 +35,13 @@ import { EventoCard } from './components/EventoCard';
 import { RoteiroCard } from './components/RoteiroCard';
 import { SugerirModal } from './components/SugerirModal';
 
+const PENDING_EXPANDED_ACTION_KEY = 'rotas_de_minas:pending_expanded_action';
+
+interface PendingExpandedAction {
+  tab?: AppTab;
+  openModal?: boolean;
+}
+
 function normalizarTexto(texto: string): string {
   return texto
     .normalize('NFD')
@@ -51,14 +58,37 @@ function lerModoWebViewSeguro(): WebViewMode {
   }
 }
 
-function SkeletonCards() {
+function salvarAcaoPendente(acao: PendingExpandedAction): void {
+  try {
+    window.sessionStorage.setItem(PENDING_EXPANDED_ACTION_KEY, JSON.stringify(acao));
+  } catch {
+    // Ignora caso sessionStorage esteja indisponível no WebView
+  }
+}
+
+function consumirAcaoPendente(): PendingExpandedAction | null {
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_EXPANDED_ACTION_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(PENDING_EXPANDED_ACTION_KEY);
+    return JSON.parse(raw) as PendingExpandedAction;
+  } catch {
+    return null;
+  }
+}
+
+function SkeletonCards({ count = 4 }: { count?: number }) {
   return (
     <div
-      className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3"
+      className={
+        count === 1
+          ? 'grid grid-cols-1'
+          : 'grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3'
+      }
       aria-busy="true"
       aria-label="Carregando itens"
     >
-      {[0, 1, 2, 3].map((idx) => (
+      {Array.from({ length: count }).map((_, idx) => (
         <div
           key={idx}
           className="animate-pulse space-y-2.5 rounded-xl border border-stone-200 bg-white p-3.5 sm:p-4"
@@ -91,7 +121,11 @@ export function App() {
   const [roteiros, setRoteiros] = useState<RoteiroItem[]>([]);
   const [eventos, setEventos] = useState<EventoItem[]>([]);
 
-  // Filtros
+  // Navegação por botões no modo inline (evita qualquer rolagem interna / scroll trap)
+  const [indiceInlineRoteiro, setIndiceInlineRoteiro] = useState(0);
+  const [indiceInlineEvento, setIndiceInlineEvento] = useState(0);
+
+  // Filtros (usados no Expanded Mode)
   const [categoriaFiltro, setCategoriaFiltro] = useState<string>('');
   const [buscaCidade, setBuscaCidade] = useState<string>('');
 
@@ -107,6 +141,8 @@ export function App() {
   const tabCalendarioRef = useRef<HTMLButtonElement>(null);
   const scrollContainerRef = useRef<HTMLElement>(null);
   const idPrefix = useId();
+
+  const isExpanded = webViewMode === 'expanded';
 
   const carregarDados = useCallback(async (signal?: AbortSignal) => {
     setIsLoading(true);
@@ -137,10 +173,27 @@ export function App() {
     return () => controller.abort();
   }, [carregarDados]);
 
+  // Ao entrar no Expanded Mode, restaura aba ou abertura do modal "+ Sugerir" solicitados no modo inline
+  useEffect(() => {
+    if (!isExpanded) return;
+    const pendente = consumirAcaoPendente();
+    if (!pendente) return;
+    if (pendente.tab === 'roteiros' || pendente.tab === 'calendario') {
+      setAbaAtiva(pendente.tab);
+    }
+    if (pendente.openModal) {
+      setModalAberto(true);
+    }
+  }, [isExpanded]);
+
   // Mantém o estado inline/tela cheia sincronizado ao retornar para o post
   useEffect(() => {
     const sincronizarModo = () => {
-      setWebViewMode(lerModoWebViewSeguro());
+      const modoAtual = lerModoWebViewSeguro();
+      setWebViewMode(modoAtual);
+      if (modoAtual === 'inline') {
+        setModalAberto(false);
+      }
     };
     window.addEventListener('focus', sincronizarModo);
     window.addEventListener('resize', sincronizarModo);
@@ -157,23 +210,73 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [aviso]);
 
-  function handleAlternarTelaCheia(event: ReactMouseEvent<HTMLButtonElement>) {
+  // Garante que os índices da paginação inline permaneçam válidos
+  useEffect(() => {
+    setIndiceInlineRoteiro((prev) =>
+      roteiros.length === 0 ? 0 : Math.min(prev, roteiros.length - 1)
+    );
+  }, [roteiros.length]);
+
+  useEffect(() => {
+    setIndiceInlineEvento((prev) =>
+      eventos.length === 0 ? 0 : Math.min(prev, eventos.length - 1)
+    );
+  }, [eventos.length]);
+
+  function abrirModoExpandido(
+    event: ReactMouseEvent<HTMLButtonElement>,
+    acao?: PendingExpandedAction
+  ) {
+    salvarAcaoPendente({
+      tab: acao?.tab ?? abaAtiva,
+      openModal: Boolean(acao?.openModal),
+    });
+
     try {
-      if (webViewMode === 'expanded') {
-        exitExpandedMode(event.nativeEvent);
-        setWebViewMode('inline');
-      } else {
-        requestExpandedMode(event.nativeEvent, 'expanded', {
-          title: 'Rotas de Minas — Guia da Comunidade',
-        });
-        setWebViewMode('expanded');
-      }
+      requestExpandedMode(event.nativeEvent, 'expanded', {
+        title: 'Rotas de Minas — Guia da Comunidade',
+      });
+      setWebViewMode('expanded');
     } catch {
+      // Fallback apenas fora de iframe (ex: preview local no navegador)
+      if (window.self === window.top) {
+        setWebViewMode('expanded');
+        if (acao?.openModal) {
+          setModalAberto(true);
+        }
+        return;
+      }
       setAviso({
         tipo: 'erro',
-        texto: 'Não foi possível alternar o modo tela cheia neste ambiente.',
+        texto: 'Não foi possível abrir o modo tela cheia neste ambiente.',
       });
     }
+  }
+
+  function sairModoExpandido(event: ReactMouseEvent<HTMLButtonElement>) {
+    setModalAberto(false);
+    try {
+      exitExpandedMode(event.nativeEvent);
+      setWebViewMode('inline');
+    } catch {
+      if (window.self === window.top) {
+        setWebViewMode('inline');
+        return;
+      }
+      setAviso({
+        tipo: 'erro',
+        texto: 'Não foi possível recolher o modo tela cheia.',
+      });
+    }
+  }
+
+  function handleBotaoSugerir(event: ReactMouseEvent<HTMLButtonElement>) {
+    if (!isExpanded) {
+      // Em modo inline, direciona ao Expanded Mode para evitar modal rolável no feed
+      abrirModoExpandido(event, { tab: abaAtiva, openModal: true });
+      return;
+    }
+    setModalAberto(true);
   }
 
   function trocarAba(novaAba: AppTab) {
@@ -201,7 +304,7 @@ export function App() {
     }
   }
 
-  // Filtragem local reativa
+  // Filtragem local reativa (Expanded Mode)
   const termoBuscaNormalizado = useMemo(() => normalizarTexto(buscaCidade), [buscaCidade]);
 
   const roteirosFiltrados = useMemo(() => {
@@ -306,14 +409,265 @@ export function App() {
 
   const categoriasDisponiveis =
     abaAtiva === 'roteiros' ? CATEGORIAS_ROTEIRO : CATEGORIAS_EVENTO;
-  const isExpanded = webViewMode === 'expanded';
 
+  // Dados da navegação paginada no modo Inline (sem rolagem interna)
+  const totalInlineAtual = abaAtiva === 'roteiros' ? roteiros.length : eventos.length;
+  const indiceInlineAtual =
+    abaAtiva === 'roteiros' ? indiceInlineRoteiro : indiceInlineEvento;
+  const roteiroInlineAtual = roteiros[indiceInlineRoteiro];
+  const eventoInlineAtual = eventos[indiceInlineEvento];
+
+  function navegarInline(delta: -1 | 1) {
+    if (totalInlineAtual <= 1) return;
+    if (abaAtiva === 'roteiros') {
+      setIndiceInlineRoteiro((prev) => (prev + delta + roteiros.length) % roteiros.length);
+    } else {
+      setIndiceInlineEvento((prev) => (prev + delta + eventos.length) % eventos.length);
+    }
+  }
+
+  // ==========================================================================
+  // MODO INLINE (dentro do feed do Reddit — ZERO rolagem vertical interna)
+  // ==========================================================================
+  if (!isExpanded) {
+    return (
+      <div className="flex h-full w-full flex-col justify-between overflow-hidden bg-stone-50 text-stone-900 antialiased">
+        {/* Topo compacto: cabeçalho + abas */}
+        <div className="shrink-0 border-b border-stone-200 bg-white">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 py-2.5 sm:px-4">
+            <header className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-sm font-bold tracking-tight text-stone-900 sm:text-base">
+                  Guia da Comunidade
+                </h1>
+                <p className="truncate text-[11px] text-stone-500 sm:text-xs">
+                  {username ? `u/${username}` : 'Roteiros e agenda cultural do estado'}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleBotaoSugerir}
+                  className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-semibold text-orange-800 transition-colors hover:bg-orange-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
+                >
+                  <span aria-hidden="true">+</span>
+                  <span>Sugerir</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => abrirModoExpandido(e)}
+                  className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-orange-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
+                >
+                  <span aria-hidden="true">⛶</span>
+                  <span>Explorar</span>
+                </button>
+              </div>
+            </header>
+
+            <div
+              role="tablist"
+              aria-label="Seções do guia da comunidade"
+              className="grid grid-cols-2 rounded-lg border border-stone-200 bg-stone-50/80 p-0.5"
+            >
+              <button
+                ref={tabRoteirosRef}
+                id={`${idPrefix}-tab-roteiros`}
+                type="button"
+                role="tab"
+                aria-selected={abaAtiva === 'roteiros'}
+                tabIndex={abaAtiva === 'roteiros' ? 0 : -1}
+                onClick={() => trocarAba('roteiros')}
+                onKeyDown={handleTabKeyDown}
+                className="relative flex min-h-9 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-stone-600 transition-colors hover:text-stone-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-orange-600 aria-selected:bg-white aria-selected:text-orange-700 aria-selected:shadow-sm aria-selected:after:absolute aria-selected:after:inset-x-2 aria-selected:after:bottom-0 aria-selected:after:border-b-[3px] aria-selected:after:border-orange-600 sm:text-sm"
+              >
+                <span aria-hidden="true" className="shrink-0">
+                  🗺️
+                </span>
+                <span className="truncate">
+                  Roteiros<span className="hidden sm:inline"> Fora do Óbvio</span>
+                </span>
+                {!isLoading && (
+                  <span className="shrink-0 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-600 tabular-nums">
+                    {roteiros.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                ref={tabCalendarioRef}
+                id={`${idPrefix}-tab-calendario`}
+                type="button"
+                role="tab"
+                aria-selected={abaAtiva === 'calendario'}
+                tabIndex={abaAtiva === 'calendario' ? 0 : -1}
+                onClick={() => trocarAba('calendario')}
+                onKeyDown={handleTabKeyDown}
+                className="relative flex min-h-9 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-stone-600 transition-colors hover:text-stone-900 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-orange-600 aria-selected:bg-white aria-selected:text-orange-700 aria-selected:shadow-sm aria-selected:after:absolute aria-selected:after:inset-x-2 aria-selected:after:bottom-0 aria-selected:after:border-b-[3px] aria-selected:after:border-orange-600 sm:text-sm"
+              >
+                <span aria-hidden="true" className="shrink-0">
+                  📅
+                </span>
+                <span className="truncate">
+                  Calendário<span className="hidden sm:inline"> Estadual</span>
+                </span>
+                {!isLoading && (
+                  <span className="shrink-0 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-600 tabular-nums">
+                    {eventos.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Conteúdo central sem rolagem: 1 card em destaque por vez */}
+        <main className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col justify-center gap-2 overflow-hidden px-3 py-2 sm:px-4">
+          <div role="status" aria-live="polite" className="empty:hidden">
+            {aviso && (
+              <div
+                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                  aviso.tipo === 'sucesso'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-red-200 bg-red-50 text-red-900'
+                }`}
+              >
+                <span className="truncate">{aviso.texto}</span>
+                <button
+                  type="button"
+                  onClick={() => setAviso(null)}
+                  aria-label="Dispensar aviso"
+                  className="shrink-0 cursor-pointer rounded px-1 hover:bg-black/5"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+          </div>
+
+          {isLoading ? (
+            <SkeletonCards count={1} />
+          ) : erroInicial ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center gap-2.5 rounded-xl border border-red-200 bg-white px-4 py-6 text-center"
+            >
+              <p className="text-xs font-medium text-red-800 sm:text-sm">{erroInicial}</p>
+              <button
+                type="button"
+                onClick={() => void carregarDados()}
+                className="min-h-9 cursor-pointer rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          ) : abaAtiva === 'roteiros' ? (
+            <section role="tabpanel" aria-labelledby={`${idPrefix}-tab-roteiros`}>
+              {roteiroInlineAtual ? (
+                <RoteiroCard
+                  roteiro={roteiroInlineAtual}
+                  usuarioAtualId={usuarioAtualId}
+                  isVoting={Boolean(votandoIds[roteiroInlineAtual.id])}
+                  onVote={handleVotarRoteiro}
+                  compact
+                  onRequestExpand={(e) => abrirModoExpandido(e)}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-stone-300 bg-white px-4 py-6 text-center">
+                  <p className="text-sm font-medium text-stone-700">
+                    Ainda não há roteiros cadastrados.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleBotaoSugerir}
+                    className="min-h-9 cursor-pointer rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
+                  >
+                    + Sugerir primeiro roteiro
+                  </button>
+                </div>
+              )}
+            </section>
+          ) : (
+            <section role="tabpanel" aria-labelledby={`${idPrefix}-tab-calendario`}>
+              {eventoInlineAtual ? (
+                <EventoCard
+                  evento={eventoInlineAtual}
+                  usuarioAtualId={usuarioAtualId}
+                  isUpdatingRsvp={Boolean(confirmandoIds[eventoInlineAtual.id])}
+                  onToggleRsvp={handleConfirmarEvento}
+                  compact
+                  onRequestExpand={(e) => abrirModoExpandido(e)}
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-stone-300 bg-white px-4 py-6 text-center">
+                  <p className="text-sm font-medium text-stone-700">
+                    Ainda não há eventos futuros no calendário.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleBotaoSugerir}
+                    className="min-h-9 cursor-pointer rounded-lg bg-orange-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
+                  >
+                    + Sugerir evento
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+        </main>
+
+        {/* Rodapé inline: navegação por botões + entrada para Expanded Mode */}
+        <footer className="shrink-0 border-t border-stone-200 bg-white">
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 px-3 py-2 sm:px-4">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => navegarInline(-1)}
+                disabled={isLoading || totalInlineAtual <= 1}
+                aria-label="Item anterior"
+                className="inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                ‹ Anterior
+              </button>
+              <span className="min-w-11 text-center text-xs font-medium text-stone-600 tabular-nums">
+                {totalInlineAtual > 0 ? `${indiceInlineAtual + 1} / ${totalInlineAtual}` : '0 / 0'}
+              </span>
+              <button
+                type="button"
+                onClick={() => navegarInline(1)}
+                disabled={isLoading || totalInlineAtual <= 1}
+                aria-label="Próximo item"
+                className="inline-flex min-h-9 cursor-pointer items-center rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Próximo ›
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => abrirModoExpandido(e)}
+              className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
+            >
+              <span aria-hidden="true">🔍</span>
+              <span className="hidden min-[380px]:inline">Ver todos e filtrar</span>
+              <span className="min-[380px]:hidden">Ver todos</span>
+            </button>
+          </div>
+        </footer>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // EXPANDED MODE (Tela cheia — filtros, lista rolável completa, modal e lightbox)
+  // ==========================================================================
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-stone-50 text-stone-900 antialiased">
       {/* Área superior fixa (cabeçalho + abas + filtros compactos) */}
       <div className="shrink-0 border-b border-stone-200 bg-white/95 shadow-sm backdrop-blur-xs">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2.5 pt-2.5 pb-2 sm:gap-2.5 sm:px-4 sm:pt-3 sm:pb-2.5">
-          {/* 1. Cabeçalho compacto com Tela Cheia e + Sugerir */}
+          {/* 1. Cabeçalho compacto com Recolher e + Sugerir */}
           <header className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               <h1 className="truncate text-sm font-bold tracking-tight text-stone-900 sm:text-lg">
@@ -327,22 +681,20 @@ export function App() {
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
-                onClick={handleAlternarTelaCheia}
-                aria-label={isExpanded ? 'Sair da tela cheia' : 'Abrir em tela cheia'}
-                title={isExpanded ? 'Recolher visualização' : 'Visualizar em tela cheia'}
+                onClick={sairModoExpandido}
+                aria-label="Sair da tela cheia"
+                title="Recolher visualização"
                 className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 transition-colors hover:bg-stone-100 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 sm:min-h-10 sm:px-3"
               >
                 <span aria-hidden="true" className="text-sm leading-none">
-                  {isExpanded ? '↙' : '⛶'}
+                  ↙
                 </span>
-                <span className="hidden min-[380px]:inline">
-                  {isExpanded ? 'Recolher' : 'Tela cheia'}
-                </span>
+                <span className="hidden min-[380px]:inline">Recolher</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setModalAberto(true)}
+                onClick={handleBotaoSugerir}
                 className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg bg-orange-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-orange-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 sm:min-h-10 sm:gap-1.5 sm:px-3.5 sm:text-sm"
               >
                 <span aria-hidden="true" className="text-sm leading-none sm:text-base">
@@ -408,7 +760,7 @@ export function App() {
             </button>
           </div>
 
-          {/* 3. Barra de Filtros compacta em uma linha no mobile e desktop */}
+          {/* 3. Barra de Filtros compacta */}
           <search aria-label="Filtrar itens por categoria e cidade ou região">
             <div className="flex items-center gap-1.5 sm:gap-2">
               <div className="w-[42%] shrink-0 sm:w-44">
@@ -468,11 +820,8 @@ export function App() {
         </div>
       </div>
 
-      {/* Área principal rolável com barra de rolagem visível */}
-      <main
-        ref={scrollContainerRef}
-        className="app-scroller min-h-0 flex-1"
-      >
+      {/* Área principal rolável (exclusiva do Expanded Mode) */}
+      <main ref={scrollContainerRef} className="app-scroller min-h-0 flex-1">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-2.5 px-2.5 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-4 sm:pt-3.5">
           {/* Feedback dinâmico (toast acessível) */}
           <div role="status" aria-live="polite" className="empty:hidden">
@@ -498,7 +847,7 @@ export function App() {
           </div>
 
           {isLoading ? (
-            <SkeletonCards />
+            <SkeletonCards count={4} />
           ) : erroInicial ? (
             <div
               role="alert"
@@ -600,26 +949,12 @@ export function App() {
                   </div>
                 )}
               </section>
-
-              {/* Atalho sutil no rodapé quando estiver no modo inline compacto */}
-              {!isExpanded && (
-                <div className="flex justify-center pt-1 pb-1">
-                  <button
-                    type="button"
-                    onClick={handleAlternarTelaCheia}
-                    className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-medium text-stone-600 shadow-sm hover:border-orange-300 hover:text-orange-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600"
-                  >
-                    <span aria-hidden="true">⛶</span>
-                    <span>Ver em tela cheia para melhor leitura</span>
-                  </button>
-                </div>
-              )}
             </>
           )}
         </div>
       </main>
 
-      {/* Modal nativo para sugerir novo Roteiro ou Evento */}
+      {/* Modal nativo montado apenas no Expanded Mode */}
       <SugerirModal
         isOpen={modalAberto}
         tipo={abaAtiva}
